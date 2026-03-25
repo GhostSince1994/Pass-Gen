@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Secure Offline Vault</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#3498db">
+    <script src="https://cdnjs.cloudflare.com"></script>
+    <style>
+        body { font-family: sans-serif; padding: 15px; background: #f4f7f6; color: #333; }
+        .container { max-width: 450px; margin: auto; background: white; padding: 20px; border-radius: 15px; box-shadow: 0 8px 20px rgba(0,0,0,0.1); }
+        h2, h3 { color: #2c3e50; text-align: center; }
+        input, button { width: 100%; padding: 12px; margin: 8px 0; border-radius: 8px; border: 1px solid #ddd; box-sizing: border-box; font-size: 1rem; }
+        button { background: #3498db; color: white; border: none; font-weight: bold; cursor: pointer; transition: 0.3s; }
+        button:hover { background: #2980b9; }
+        button.save { background: #2ecc71; }
+        button.export { background: #9b59b6; }
+        button.import { background: #7f8c8d; }
+        button.clear { background: #e74c3c; font-size: 0.8em; margin-top: 20px; }
+        .log-item { background: #f9f9f9; padding: 12px; border-left: 5px solid #3498db; margin-top: 10px; border-radius: 4px; }
+        .date { color: #888; font-size: 0.75em; display: block; }
+        .site-name { font-weight: bold; color: #2c3e50; }
+        .pass-display { font-family: monospace; background: #eee; padding: 4px; border-radius: 4px; display: block; word-break: break-all; }
+        hr { border: 0; border-top: 1px solid #eee; margin: 20px 0; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h2>Offline Vault</h2>
+    <input type="text" id="siteInput" placeholder="Website or App Name">
+    <button onclick="generate()">1. Generate Strong Password</button>
+    <input type="text" id="resultDisplay" readonly placeholder="Your new password...">
+    <button class="save" onclick="saveToDB()">2. Save to Vault</button>
+    <hr>
+    <h3>Backup & Sync</h3>
+    <input type="password" id="masterKey" placeholder="Master Key for Import/Export">
+    <button class="export" onclick="exportVault()">Export Encrypted File (.vault)</button>
+    <input type="file" id="fileIn" style="display:none" onchange="importVault(event)">
+    <button class="import" onclick="document.getElementById('fileIn').click()">Import & Decrypt File</button>
+    <hr>
+    <h3>Saved Passwords</h3>
+    <div id="historyLog"></div>
+    <button class="clear" onclick="clearVault()">Wipe All Data</button>
+</div>
+
+<script>
+    // --- IndexedDB Setup ---
+    let db;
+    const request = indexedDB.open("VaultDB", 1);
+    request.onupgradeneeded = e => e.target.result.createObjectStore("passwords", { keyPath: "id", autoIncrement: true });
+    request.onsuccess = e => { db = e.target.result; render(); };
+
+    function generate() {
+        const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()";
+        let pass = "";
+        const bytes = new Uint32Array(16);
+        window.crypto.getRandomValues(bytes);
+        for (let i = 0; i < 16; i++) pass += charset[bytes[i] % charset.length];
+        document.getElementById('resultDisplay').value = pass;
+    }
+
+    function saveToDB() {
+        const site = document.getElementById('siteInput').value || "Unnamed App";
+        const pass = document.getElementById('resultDisplay').value;
+        if (!pass) return alert("Generate a password first!");
+        const tx = db.transaction("passwords", "readwrite");
+        tx.objectStore("passwords").add({ site, pass, date: new Date().toLocaleString() });
+        tx.oncomplete = () => { render(); document.getElementById('siteInput').value = ""; document.getElementById('resultDisplay').value = ""; };
+    }
+
+    function render() {
+        const store = db.transaction("passwords", "readonly").objectStore("passwords");
+        store.getAll().onsuccess = e => {
+            document.getElementById('historyLog').innerHTML = e.target.result.map(item => `
+                <div class="log-item">
+                    <span class="date">${item.date}</span>
+                    <span class="site-name">${item.site}</span>
+                    <span class="pass-display">${item.pass}</span>
+                </div>`).join('');
+        };
+    }
+
+    function exportVault() {
+        const key = document.getElementById('masterKey').value;
+        if (!key) return alert("Enter Master Key!");
+        db.transaction("passwords", "readonly").objectStore("passwords").getAll().onsuccess = e => {
+            const encrypted = CryptoJS.AES.encrypt(JSON.stringify(e.target.result), key).toString();
+            const blob = new Blob([encrypted], { type: "text/plain" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = "vault_backup.vault";
+            a.click();
+        };
+    }
+
+    function importVault(event) {
+        const key = document.getElementById('masterKey').value;
+        const reader = new FileReader();
+        reader.onload = e => {
+            try {
+                const decrypted = JSON.parse(CryptoJS.AES.decrypt(e.target.result, key).toString(CryptoJS.enc.Utf8));
+                const tx = db.transaction("passwords", "readwrite");
+                decrypted.forEach(item => tx.objectStore("passwords").add(item));
+                tx.oncomplete = () => render();
+            } catch (err) { alert("Invalid key or file."); }
+        };
+        reader.readAsText(event.target.files[0]);
+    }
+
+    function clearVault() {
+        if(confirm("Delete all?")) {
+            db.transaction("passwords", "readwrite").objectStore("passwords").clear().onsuccess = () => render();
+        }
+    }
+
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
